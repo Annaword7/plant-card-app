@@ -1,270 +1,177 @@
 // Поиск фотографий растения по названию.
 //
-// Русские названия сортов поиск по картинкам почти не находит, поэтому сначала
-// просим модель перевести название в ботаническую латынь («Гортензия метельчатая
-// Polar Bear» → «Hydrangea paniculata Polar Bear»), а уже по ней идём в источники:
-// Wikimedia Commons и Openverse работают без ключей и отдают лицензию с автором,
-// Google Images подключается, если заданы GOOGLE_CSE_KEY и GOOGLE_CSE_CX.
+// Модель разбирает название на род, вид и сорт ([image-search/plant.js]). По этим частям
+// идём в источники: Викисклад, Openverse и iNaturalist работают без ключей и отдают
+// автора с лицензией, Google Images подключается, если заданы GOOGLE_CSE_KEY и GOOGLE_CSE_CX.
+// Найденное сверяется с названием и раскладывается по ступеням: сначала фото самого
+// сорта, потом вида, потом рода ([image-search/rank.js]).
 
-import { isBillingError } from "./billing.js";
-import { generate } from "./llm.js";
+import { displayName, latinName, resolvePlant } from "./image-search/plant.js";
+import { literalJudge, plantJudge, plantTiers, rankImages } from "./image-search/rank.js";
+import { searchCommons } from "./image-search/sources/commons.js";
+import { searchGoogle } from "./image-search/sources/google.js";
+import { searchINaturalist } from "./image-search/sources/inaturalist.js";
+import { searchOpenverse } from "./image-search/sources/openverse.js";
 
-const UA = "plant-card-app/1.0 (https://rozarugoza.ru)";
-const MIN_SIDE = 800;          // «крупные»: меньшая сторона не меньше этого
-const WANT = 20;               // сколько отдаём в выдачу
-const TIMEOUT = 15000;
+export { fetchImageAsDataUrl } from "./image-search/proxy.js";
 
-const queryCache = new Map();
+const LIMIT = 60;   // сколько фото отдаём в выдачу
+const ENOUGH = 24;  // если точных совпадений меньше, добираем более общими
+const SOURCE_DEADLINE = 7000; // дольше одного источника не ждём
 
-async function getJson(url, headers = {}) {
-  const res = await fetch(url, {
-    headers: { "User-Agent": UA, Accept: "application/json", ...headers },
-    signal: AbortSignal.timeout(TIMEOUT),
+// Повторное открытие окна не должно заново ходить по источникам:
+// у Openverse тысяча анонимных запросов в сутки
+const CACHE_TTL = 30 * 60 * 1000;
+const MAX_CACHED = 100;
+const cache = new Map();
+
+const count = (groups) => groups.reduce((sum, group) => sum + group.images.length, 0);
+
+// Один медленный источник не должен держать всю выдачу
+function withDeadline(task) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`не уложился в ${SOURCE_DEADLINE / 1000} с`)), SOURCE_DEADLINE);
   });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return res.json();
+  return Promise.race([task, late]).finally(() => clearTimeout(timer));
 }
 
-const stripHtml = (s) =>
-  String(s || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
-
-// ---------- запросы на латинице ----------
-
-export async function buildQueries(model, plantName, typeLabel) {
-  const key = `${plantName}|${typeLabel}`;
-  if (queryCache.has(key)) return { queries: queryCache.get(key) };
-
-  const fallback = [plantName];
-  try {
-    const { text } = await generate({
-      model,
-      maxTokens: 200,
-      system: `Ты ботаник. По названию растения верни ТОЛЬКО JSON-массив из 2–3 строк — поисковых запросов на латинице для поиска фотографий.
-
-Правила:
-- Первый запрос — максимально точный: род, вид и сорт латиницей (например: "Hydrangea paniculata Polar Bear").
-- Второй — без сорта, только род и вид (например: "Hydrangea paniculata").
-- Третий (если уместно) — род и характерная часть растения по-английски (например: "Malus domestica apple fruit").
-- Без кавычек внутри строк, без пояснений, без markdown.`,
-      user: `Растение: ${plantName}\nТип: ${typeLabel || "—"}`,
-    });
-    const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
-    const queries = parsed.filter(q => typeof q === "string" && q.trim()).slice(0, 3);
-    const result = queries.length ? queries : fallback;
-    queryCache.set(key, result);
-    return { queries: result };
-  } catch (e) {
-    console.error("Не удалось построить латинские запросы:", e.message);
-    // Поиск продолжаем по названию как есть, но о кончившемся балансе сообщаем
-    return { queries: fallback, outOfMoney: isBillingError(e) };
+// Источники отвечают независимо: упавший не должен ронять весь поиск.
+// Отказ отмечаем в state: неполную выдачу потом не кладём в кэш.
+async function gather(tasks, state) {
+  const settled = await Promise.allSettled(tasks.map(withDeadline));
+  const images = [];
+  for (const task of settled) {
+    if (task.status === "fulfilled") {
+      images.push(...task.value);
+      state.answered++;
+    } else {
+      state.failed++;
+      console.error("Источник фото не ответил:", task.reason?.message);
+    }
   }
+  return images;
 }
 
-// ---------- источники ----------
+// ---------- поиск по разобранному названию ----------
 
-async function searchWikimedia(query) {
-  const api = new URL("https://commons.wikimedia.org/w/api.php");
-  // filetype:bitmap — иначе по запросам вроде «Hydrangea paniculata Polar Bear»
-  // выдача состоит из PDF-каталогов семян, а не из фотографий
-  api.search = new URLSearchParams({
-    action: "query", format: "json", origin: "*",
-    generator: "search", gsrsearch: `${query} filetype:bitmap`, gsrnamespace: "6", gsrlimit: "40",
-    prop: "imageinfo", iiprop: "url|size|mime|extmetadata",
-  });
+async function searchByPlant(plant, state) {
+  const { genus, species, cultivar, aliases, english } = plant;
+  const latin = latinName(plant);
+  const tiers = plantTiers(plant);
+  const judge = plantJudge(plant, tiers);
 
-  const data = await getJson(api);
-  const pages = Object.values(data?.query?.pages || {});
+  const tasks = [];
+  if (cultivar) {
+    // Сорт в кавычках: «Polar Bear» должен стоять в подписи целиком, а не по одному слову
+    for (const name of [cultivar, ...aliases.slice(0, 2)]) tasks.push(searchCommons(`${genus} "${name}"`));
+    // Плодовые чаще подписывают обиходно: «Antonovka apple», без латыни
+    if (english) tasks.push(searchCommons(`"${cultivar}" ${english}`));
 
-  return pages
-    .map(page => {
-      const info = page.imageinfo?.[0];
-      if (!info || !/^image\/(jpeg|png|webp)$/.test(info.mime || "")) return null;
-      if (Math.min(info.width, info.height) < MIN_SIDE) return null;
+    tasks.push(searchOpenverse(`${genus} ${cultivar}`, { pages: 2 }));
+    if (english) tasks.push(searchOpenverse(`${cultivar} ${english}`));
+    if (aliases.length) tasks.push(searchOpenverse(`${genus} ${aliases[0]}`));
 
-      const file = encodeURIComponent(page.title.replace(/^File:/, ""));
-      const path = `https://commons.wikimedia.org/wiki/Special:FilePath/${file}`;
-      const meta = info.extmetadata || {};
-
-      return {
-        id: `wm-${page.pageid}`,
-        thumb: `${path}?width=400`,
-        full: `${path}?width=1600`,
-        width: info.width,
-        height: info.height,
-        title: page.title.replace(/^File:/, "").replace(/\.[a-z]+$/i, ""),
-        author: stripHtml(meta.Artist?.value) || "неизвестен",
-        license: stripHtml(meta.LicenseShortName?.value) || "см. страницу файла",
-        sourceUrl: info.descriptionurl,
-        source: "Wikimedia Commons",
-      };
-    })
-    .filter(Boolean);
-}
-
-// Для файла, лежащего на Викискладе, Special:FilePath отдаёт миниатюру любой ширины
-function commonsThumb(url, width) {
-  const m = /upload\.wikimedia\.org\/wikipedia\/commons\/(?:thumb\/)?\w\/\w{2}\/([^/?#]+)/.exec(url || "");
-  return m ? `https://commons.wikimedia.org/wiki/Special:FilePath/${m[1]}?width=${width}` : null;
-}
-
-// Openverse отдаёт машинные имена источников — приводим к читаемым
-const SOURCE_NAMES = {
-  flickr: "Flickr",
-  wikimedia: "Wikimedia Commons",
-  rawpixel: "Rawpixel",
-  stocksnap: "StockSnap",
-  smithsonian_gardens: "Smithsonian Gardens",
-  inaturalist: "iNaturalist",
-};
-
-async function searchOpenverse(query) {
-  const api = new URL("https://api.openverse.org/v1/images/");
-  // page_size больше 20 анонимным запросам Openverse не отдаёт (отвечает 401)
-  api.search = new URLSearchParams({
-    q: query, page_size: "20", size: "large", mature: "false",
-  });
-
-  const data = await getJson(api);
-
-  return (data?.results || [])
-    .filter(r => r.url && Math.min(r.width || 0, r.height || 0) >= MIN_SIDE)
-    .map(r => ({
-      id: `ov-${r.id}`,
-      // Превью самого Openverse часто отвечает 424, поэтому для файлов,
-      // лежащих на Викискладе, берём миниатюру оттуда напрямую
-      thumb: commonsThumb(r.url, 400) || r.thumbnail || r.url,
-      full: commonsThumb(r.url, 1600) || r.url,
-      width: r.width,
-      height: r.height,
-      title: r.title || query,
-      author: r.creator || "неизвестен",
-      license: [r.license, r.license_version].filter(Boolean).join(" ").toUpperCase(),
-      sourceUrl: r.foreign_landing_url || r.url,
-      source: SOURCE_NAMES[r.source] || r.source || "Openverse",
-    }));
-}
-
-// Подключается, только если в окружении заданы ключи Google Custom Search
-async function searchGoogle(query) {
-  const key = process.env.GOOGLE_CSE_KEY;
-  const cx = process.env.GOOGLE_CSE_CX;
-  if (!key || !cx) return [];
-
-  const api = new URL("https://www.googleapis.com/customsearch/v1");
-  api.search = new URLSearchParams({
-    key, cx, q: query, searchType: "image", imgSize: "xlarge", num: "10", safe: "active",
-  });
-
-  const data = await getJson(api);
-
-  return (data?.items || [])
-    .filter(i => Math.min(i.image?.width || 0, i.image?.height || 0) >= MIN_SIDE)
-    .map(i => ({
-      id: `g-${i.link}`,
-      thumb: i.image.thumbnailLink,
-      full: i.link,
-      width: i.image.width,
-      height: i.image.height,
-      title: i.title,
-      author: i.displayLink,
-      license: "лицензия не проверена",
-      sourceUrl: i.image.contextLink || i.link,
-      source: i.displayLink,
-    }));
-}
-
-// ---------- общий поиск ----------
-
-// Один и тот же файл Викисклада приходит и из Commons, и из Openverse —
-// сравниваем по имени файла, раскодировав его
-const dedupKey = (img) => {
-  const name = (img.full || "").split("/").pop().split("?")[0];
-  try {
-    return decodeURIComponent(name).toLowerCase();
-  } catch {
-    return name.toLowerCase();
+    tasks.push(searchGoogle(`${latin} "${cultivar}"`, { pages: 2 }));
   }
-};
+  if (species) {
+    tasks.push(searchCommons(latin, { pages: cultivar ? 1 : 2 }));
+    tasks.push(searchOpenverse(latin, { pages: 2 }));
+    tasks.push(searchINaturalist(latin, "species"));
+    // Когда есть сорт, Google уже спросили про него: дневной лимит там маленький
+    if (!cultivar) tasks.push(searchGoogle(latin, { pages: 2 }));
+  }
 
-// Редкие сорта в открытых источниках не представлены, а вид и род — почти всегда.
-// Поэтому к запросам добавляем укороченные: род с видом, затем один род.
+  const images = await gather(tasks, state);
+  let groups = rankImages(images, tiers, judge, LIMIT);
+
+  // Редкий сорт редкого вида: добираем фотографиями рода
+  if (count(groups) < ENOUGH) {
+    images.push(
+      ...(await gather(
+        [
+          searchCommons(genus),
+          searchOpenverse(genus),
+          searchINaturalist(genus, "genus"),
+          ...(species ? [] : [searchGoogle(genus)]),
+        ],
+        state
+      ))
+    );
+    groups = rankImages(images, tiers, judge, LIMIT);
+  }
+  return groups;
+}
+
+// ---------- поиск по запросу как есть ----------
+
+// Если по запросу нашлось мало, пробуем его начало: первые два слова, затем одно.
+// В латинском названии это вид и род.
 const broaden = (query) => {
   const words = query.split(/\s+/).filter(Boolean);
-  return [words.slice(0, 2).join(" "), words[0]].filter(q => q && q !== query);
+  return [words.slice(0, 2).join(" "), words[0]].filter((q, i, all) => q !== query && all.indexOf(q) === i);
 };
 
-export async function searchImages({ model, plantName, typeLabel, query }) {
-  const { queries, outOfMoney = false } = query?.trim()
-    ? { queries: [query.trim()] }
-    : await buildQueries(model, plantName, typeLabel);
+async function searchLiteral(query, state) {
+  const tiers = [{ level: "query", term: query }];
+  const judge = literalJudge(tiers);
 
-  for (const broader of broaden(queries[queries.length - 1])) {
-    if (!queries.includes(broader)) queries.push(broader);
+  // found запоминает, каким запросом фото найдено: по нему оно попадёт на свою ступень
+  const ask = (term, found, pages) =>
+    [searchCommons(term, { pages }), searchOpenverse(term, { pages }), searchGoogle(term, { pages })].map(
+      task => task.then(list => list.map(img => ({ ...img, found })))
+    );
+
+  const images = await gather(ask(query, 0, 2), state);
+  let groups = rankImages(images, tiers, judge, LIMIT);
+
+  for (const term of broaden(query)) {
+    if (count(groups) >= ENOUGH) break;
+    tiers.push({ level: "related", term });
+    images.push(...(await gather(ask(term, tiers.length - 1, 1), state)));
+    groups = rankImages(images, tiers, judge, LIMIT);
   }
-
-  const images = [];
-  const seen = new Set();
-
-  // Запросы идут от точного к общему: добираем, пока не наберётся 20 картинок
-  for (const q of queries) {
-    const batches = await Promise.allSettled([
-      searchGoogle(q),
-      searchWikimedia(q),
-      searchOpenverse(q),
-    ]);
-
-    for (const batch of batches) {
-      if (batch.status === "rejected") {
-        console.error("Источник не ответил:", batch.reason?.message);
-        continue;
-      }
-      for (const img of batch.value) {
-        const key = dedupKey(img);
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        images.push({ ...img, query: q });
-      }
-    }
-    if (images.length >= WANT) break;
-  }
-
-  // Крупные вперёд: на карточку идёт квадрат 800×800
-  images.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height));
-
-  return { queries, images: images.slice(0, WANT), outOfMoney };
+  return groups;
 }
 
-// ---------- прокси ----------
+// ---------- общий вход ----------
 
-// Картинка с чужого домена «пачкает» canvas, и выгрузить карточку в JPG уже нельзя.
-// Поэтому выбранное фото скачивает сервер и отдаёт data-URL.
-const PRIVATE_HOST =
-  /^(localhost|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/i;
+// Возвращает { name, cultivar, groups, outOfMoney }.
+// groups: [{ level, term, images }], от точных совпадений к общим. level у разобранного
+// названия: cultivar, species, genus; у запроса как есть: query и related.
+// name: по чему искали. cultivar: сорт, если он был в названии.
+export async function searchImages({ model, plantName, typeLabel, query }) {
+  const typed = query?.trim();
+  const name = typed || plantName.trim();
+  // Запрос латиницей ищем как есть: человек сам написал, что хочет увидеть.
+  // Русское название источники не поймут, его сначала разбирает модель.
+  const literal = !!typed && !/[а-яё]/i.test(typed);
 
-const MAX_BYTES = 15 * 1024 * 1024;
+  const key = `${literal ? "query" : "plant"}|${name.toLowerCase()}|${typeLabel || ""}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.result;
 
-export async function fetchImageAsDataUrl(rawUrl) {
-  let url;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new Error("Некорректная ссылка");
+  const { plant, outOfMoney } = literal
+    ? { plant: null, outOfMoney: false }
+    : await resolvePlant(model, name, typeLabel);
+
+  const state = { answered: 0, failed: 0 };
+  const groups = plant ? await searchByPlant(plant, state) : await searchLiteral(name, state);
+  if (!state.answered) throw new Error("Ни один источник фото не ответил");
+
+  const result = {
+    name: plant ? displayName(plant) : name,
+    cultivar: plant?.cultivar || null,
+    groups,
+    outOfMoney,
+  };
+
+  // Неполный ответ не запоминаем: источник мог споткнуться на минуту,
+  // а модель, не разобравшая название, в следующий раз может ответить
+  if (!state.failed && (literal || plant)) {
+    cache.delete(key);
+    if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value);
+    cache.set(key, { at: Date.now(), result });
   }
-  if (!/^https?:$/.test(url.protocol)) throw new Error("Поддерживаются только http и https");
-  if (PRIVATE_HOST.test(url.hostname)) throw new Error("Недопустимый адрес");
-
-  const res = await fetch(url, {
-    headers: { "User-Agent": UA, Accept: "image/*" },
-    redirect: "follow",
-    signal: AbortSignal.timeout(TIMEOUT),
-  });
-  if (!res.ok) throw new Error(`Источник ответил ${res.status}`);
-
-  const type = res.headers.get("content-type") || "";
-  if (!type.startsWith("image/")) throw new Error("По ссылке не картинка");
-
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.byteLength > MAX_BYTES) throw new Error("Файл больше 15 МБ");
-
-  return `data:${type.split(";")[0]};base64,${buffer.toString("base64")}`;
+  return result;
 }

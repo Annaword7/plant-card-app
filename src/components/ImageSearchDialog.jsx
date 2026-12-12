@@ -65,12 +65,23 @@ function ResultTile({ image, picking, onPick }) {
   );
 }
 
+// Сервер раскладывает выдачу по ступеням: сначала фото самого сорта, потом вида и рода.
+// Запрос, набранный вручную, ищется как есть, а если нашлось мало, то и по его началу.
+const GROUP_TITLES = {
+  cultivar: term => `Сорт ${term}`,
+  species: term => `Вид ${term}`,
+  genus: term => `Род ${term}`,
+  query: term => `По запросу «${term}»`,
+  related: term => `По запросу «${term}»`,
+};
+
 // Поиск фото растения в открытых источниках. Выбранную картинку скачивает
 // сервер: внешний файл «пачкает» canvas, и карточку уже не выгрузить в JPG.
 export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPick }) {
   const [query, setQuery] = useState("");
-  const [images, setImages] = useState([]);
-  const [queries, setQueries] = useState([]);
+  const [groups, setGroups] = useState([]);
+  // По чему искали на самом деле: название латиницей и сорт, если он есть
+  const [found, setFound] = useState(null);
   const [loading, setLoading] = useState(false);
   const [picking, setPicking] = useState(null);
   const [searched, setSearched] = useState(false);
@@ -86,18 +97,19 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Поиск не ответил");
-      setImages(data.images);
-      setQueries(data.queries);
-      // Без Claude ищем по названию как есть, результаты будут хуже
+      setGroups(data.groups);
+      setFound({ name: data.name, cultivar: data.cultivar });
+      // Без модели ищем по названию как есть, результаты будут хуже
       if (data.outOfMoney) notifyOutOfMoney();
-      if (!data.images.length) {
+      if (!data.groups.length) {
         toast.warning("Ничего не нашлось", {
-          description: "Попробуйте уточнить запрос — например, латинское название",
+          description: "Попробуйте латинское название растения",
         });
       }
     } catch (e) {
       toast.error("Поиск не удался", { description: e.message });
-      setImages([]);
+      setGroups([]);
+      setFound(null);
     }
     setLoading(false);
   }, [plantName, typeId]);
@@ -106,8 +118,8 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setImages([]);
-    setQueries([]);
+    setGroups([]);
+    setFound(null);
     setSearched(false);
     run();
   }, [open, run]);
@@ -133,14 +145,18 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
     setPicking(null);
   };
 
+  // Искали сорт, а нашлись только фото вида или рода: об этом надо сказать прямо,
+  // иначе чужой сорт легко принять за свой
+  const fallback = found?.cultivar && groups.length && groups[0].level !== "cultivar" ? groups[0] : null;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Фото из интернета</DialogTitle>
           <DialogDescription>
-            Крупные снимки из открытых источников. Под каждым — автор и лицензия:
-            большинство требует указать авторство.
+            Снимки из открытых источников, сначала самые точные совпадения. Под каждым
+            автор и лицензия: большинство требует указать авторство.
           </DialogDescription>
         </DialogHeader>
 
@@ -149,7 +165,7 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => e.key === "Enter" && run(query)}
-            placeholder={queries[0] || plantName}
+            placeholder={found?.name || plantName}
           />
           <Button variant="outline" onClick={() => run(query)} disabled={loading}>
             {loading ? <Loader2 className="animate-spin" /> : <Search />}
@@ -157,9 +173,15 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
           </Button>
         </div>
 
-        {!!queries.length && !query && (
+        {found && !loading && (
           <p className="text-xs text-muted-foreground">
-            Искали по: {queries.join(" · ")}
+            Искали: {found.name}
+            {fallback && (
+              <>
+                . Фото сорта {found.cultivar} не нашлось. Ниже снимки{" "}
+                {fallback.level === "species" ? "вида" : "рода"}: сорт может выглядеть иначе.
+              </>
+            )}
           </p>
         )}
 
@@ -170,20 +192,30 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
                 <Skeleton key={i} className="aspect-square rounded-lg" />
               ))}
             </div>
-          ) : images.length ? (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-              {images.map(img => (
-                <ResultTile
-                  key={img.id}
-                  image={img}
-                  picking={picking}
-                  onPick={() => pick(img)}
-                />
-              ))}
-            </div>
+          ) : groups.length ? (
+            groups.map(group => (
+              <section key={`${group.level}:${group.term}`} className="mb-5 last:mb-0">
+                <h3 className="mb-2 flex items-baseline gap-2 text-sm font-medium">
+                  {GROUP_TITLES[group.level]?.(group.term) ?? group.term}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {group.images.length}
+                  </span>
+                </h3>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {group.images.map(img => (
+                    <ResultTile
+                      key={img.id}
+                      image={img}
+                      picking={picking}
+                      onPick={() => pick(img)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
           ) : searched ? (
             <p className="py-10 text-center text-sm text-muted-foreground">
-              Ничего не нашлось. Попробуйте латинское название — например,
+              Ничего не нашлось. Попробуйте латинское название, например
               «Hydrangea paniculata Polar Bear».
             </p>
           ) : null}

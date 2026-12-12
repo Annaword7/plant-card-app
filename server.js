@@ -175,7 +175,7 @@ app.post("/api/image-search", async (req, res) => {
   const type = findType(getPrompts(), typeId);
   try {
     const result = await searchImages({
-      // Запросы на латыни строит быстрая модель того же провайдера, что пишет тексты
+      // Название на род, вид и сорт разбирает быстрая модель того же провайдера, что пишет тексты
       model: utilityModelFor(getSelectedModel()),
       plantName,
       typeLabel: type?.label,
