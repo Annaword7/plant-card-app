@@ -4,7 +4,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
-// Что знаем о сорте помимо характеристик: группа, селекционер, наш опыт.
+// Что знаем о сорте помимо характеристик: группа, селекционер, наши наблюдения.
 export function DescriptionForm({ values, onChange, onGenerate, loading, typeLabel }) {
   const set = (key) => (e) => onChange(v => ({ ...v, [key]: e.target.value }));
 
@@ -32,7 +32,7 @@ export function DescriptionForm({ values, onChange, onGenerate, loading, typeLab
       </div>
 
       <Field>
-        <FieldLabel htmlFor="desc-exp">Наш опыт выращивания</FieldLabel>
+        <FieldLabel htmlFor="desc-exp">Наши наблюдения</FieldLabel>
         <FieldDescription>
           Самое ценное для текста: без этого описание выйдет общим, как у всех.
         </FieldDescription>
