@@ -81,7 +81,7 @@ export function DescriptionResult({ sections, disclaimer, modelLabel }) {
   };
 
   return (
-    <Card className="mt-5">
+    <Card className="mt-5" data-tour="desc-result">
       <CardHeader className="border-b pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
