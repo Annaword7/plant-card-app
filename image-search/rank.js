@@ -78,6 +78,10 @@ export function plantJudge(plant, tiers) {
     const text = withTags(img);
     const title = norm(img.title);
 
+    // Фото из поисковика: своя группа, порядок задал сам поисковик. Сверять нечем: подписи
+    // по-русски. Но латинское название сорта в подписи всё же поднимает фото выше.
+    if (img.web) return { tier: tierOf("web"), bonus: names.length && isNamed(caption) ? 10 : 0 };
+
     // Сорт должен стоять в подписи. Тегов мало: «albion» и «strawberry» рядом
     // оказались клубничным фестивалем в городе Албион, а не сортом Albion.
     if (names.length && isNamed(caption) && isCrop(text)) {
@@ -111,6 +115,7 @@ export function plantJudge(plant, tiers) {
 // которым оно найдено (img.found). Очки добавляем за слова запроса в заголовке и подписи.
 export function literalJudge(tiers) {
   return (img) => {
+    if (img.web) return { tier: tiers.findIndex(t => t.level === "web"), bonus: 0 };
     // Ступени добавляются по ходу поиска, поэтому слова берём каждый раз заново
     const wanted = norm(tiers[img.found]?.term).split(" ").filter(Boolean);
     if (!wanted.length) return null;
@@ -127,10 +132,21 @@ function dedupe(images) {
   const byKey = new Map();
   for (const img of images) {
     const commonsFile = commonsFileName(img.full);
-    const key = commonsFile ? `commons:${commonsFile.toLowerCase()}` : img.full.split("?")[0].toLowerCase();
+    // У открытых каталогов параметры в адресе задают только размер. На обычных сайтах
+    // в них бывает сама картинка (image.php?id=5), поэтому там адрес берём целиком.
+    const key = commonsFile
+      ? `commons:${commonsFile.toLowerCase()}`
+      : (img.web ? img.full : img.full.split("?")[0]).toLowerCase();
 
     const prev = byKey.get(key);
     if (!prev) {
+      byKey.set(key, { ...img });
+      continue;
+    }
+    // Тот же файл есть и в открытом каталоге, и в выдаче поисковика. Оставляем
+    // запись каталога: у неё есть автор с лицензией, и место ей в общих группах.
+    if (img.web) continue;
+    if (prev.web) {
       byKey.set(key, { ...img });
       continue;
     }
@@ -184,6 +200,8 @@ const toPublic = ({ id, thumb, full, width, height, title, author, license, sour
 
 // Возвращает группы по ступеням: [{ level, term, images }]. Пустые ступени пропускаются.
 // limit общий на всю выдачу: сначала она заполняется точными совпадениями.
+// Ступень со своим cap в общий лимит не входит: иначе шестьдесят фото сорта из открытых
+// каталогов вытеснили бы выдачу поисковика целиком.
 export function rankImages(candidates, tiers, judge, limit) {
   const usable = candidates.filter(
     img => img.full && Math.min(img.width || 0, img.height || 0) >= MIN_SIDE
@@ -198,9 +216,9 @@ export function rankImages(candidates, tiers, judge, limit) {
 
   let room = limit;
   return tiers
-    .map((tier, i) => {
-      const images = spread(buckets[i]).slice(0, room).map(toPublic);
-      room -= images.length;
+    .map(({ cap, ...tier }, i) => {
+      const images = spread(buckets[i]).slice(0, cap ?? room).map(toPublic);
+      if (cap == null) room -= images.length;
       return { ...tier, images };
     })
     .filter(group => group.images.length);

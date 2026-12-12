@@ -73,6 +73,13 @@ const GROUP_TITLES = {
   genus: term => `Род ${term}`,
   query: term => `По запросу «${term}»`,
   related: term => `По запросу «${term}»`,
+  web: term => `Яндекс Картинки: «${term}»`,
+};
+
+// Поисковик отдаёт фото с чужих сайтов. Автора и лицензии у них нет, и об этом
+// надо сказать рядом с группой, а не только мелко под каждой картинкой.
+const GROUP_NOTES = {
+  web: "Фото с чужих сайтов. Права на них не проверены.",
 };
 
 // Поиск фото растения в открытых источниках. Выбранную картинку скачивает
@@ -145,9 +152,11 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
     setPicking(null);
   };
 
-  // Искали сорт, а нашлись только фото вида или рода: об этом надо сказать прямо,
-  // иначе чужой сорт легко принять за свой
-  const fallback = found?.cultivar && groups.length && groups[0].level !== "cultivar" ? groups[0] : null;
+  // Искали сорт, а проверенных фото сорта нет: об этом надо сказать прямо,
+  // иначе чужой сорт того же вида легко принять за свой
+  const missed = !!found?.cultivar && groups.length > 0 && !groups.some(g => g.level === "cultivar");
+  const hasWeb = groups.some(g => g.level === "web");
+  const lower = groups.find(g => g.level === "species" || g.level === "genus");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -176,10 +185,17 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
         {found && !loading && (
           <p className="text-xs text-muted-foreground">
             Искали: {found.name}
-            {fallback && (
+            {missed && hasWeb && (
+              <>
+                . В открытых источниках фото сорта {found.cultivar} не нашлось, смотрите
+                выдачу Яндекса.
+                {lower && " Ниже неё снимки вида и рода: сорт может выглядеть иначе."}
+              </>
+            )}
+            {missed && !hasWeb && (
               <>
                 . Фото сорта {found.cultivar} не нашлось. Ниже снимки{" "}
-                {fallback.level === "species" ? "вида" : "рода"}: сорт может выглядеть иначе.
+                {lower?.level === "species" ? "вида" : "рода"}: сорт может выглядеть иначе.
               </>
             )}
           </p>
@@ -195,11 +211,16 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
           ) : groups.length ? (
             groups.map(group => (
               <section key={`${group.level}:${group.term}`} className="mb-5 last:mb-0">
-                <h3 className="mb-2 flex items-baseline gap-2 text-sm font-medium">
+                <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
                   {GROUP_TITLES[group.level]?.(group.term) ?? group.term}
                   <span className="text-xs font-normal text-muted-foreground">
                     {group.images.length}
                   </span>
+                  {GROUP_NOTES[group.level] && (
+                    <span className="basis-full text-xs font-normal text-muted-foreground">
+                      {GROUP_NOTES[group.level]}
+                    </span>
+                  )}
                 </h3>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
                   {group.images.map(img => (

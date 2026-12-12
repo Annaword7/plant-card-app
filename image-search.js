@@ -5,6 +5,9 @@
 // автора с лицензией, Google Images подключается, если заданы GOOGLE_CSE_KEY и GOOGLE_CSE_CX.
 // Найденное сверяется с названием и раскладывается по ступеням: сначала фото самого
 // сорта, потом вида, потом рода ([image-search/rank.js]).
+//
+// Яндекс Картинки подключаются ключом YANDEX_SEARCH_API_KEY и ищут по названию как есть,
+// по-русски. Их выдача идёт отдельной группой: это фото с чужих сайтов без лицензии.
 
 import { displayName, latinName, resolvePlant } from "./image-search/plant.js";
 import { literalJudge, plantJudge, plantTiers, rankImages } from "./image-search/rank.js";
@@ -12,16 +15,21 @@ import { searchCommons } from "./image-search/sources/commons.js";
 import { searchGoogle } from "./image-search/sources/google.js";
 import { searchINaturalist } from "./image-search/sources/inaturalist.js";
 import { searchOpenverse } from "./image-search/sources/openverse.js";
+import { searchYandex, yandexEnabled } from "./image-search/sources/yandex.js";
 
 export { fetchImageAsDataUrl } from "./image-search/proxy.js";
 
 const LIMIT = 60;   // сколько фото отдаём в выдачу
+const WEB_LIMIT = 30; // сколько фото показываем из поисковика, сверх общего лимита
 const ENOUGH = 24;  // если точных совпадений меньше, добираем более общими
 const SOURCE_DEADLINE = 7000; // дольше одного источника не ждём
 
 // Повторное открытие окна не должно заново ходить по источникам:
-// у Openverse тысяча анонимных запросов в сутки
+// у Openverse тысяча анонимных запросов в сутки, а запрос к Яндексу платный
 const CACHE_TTL = 30 * 60 * 1000;
+// Выдачу, в которой не ответил кто-то из источников, держим недолго: он может вернуться.
+// Совсем не хранить нельзя: сломанный надолго источник заставил бы каждый раз искать заново.
+const CACHE_TTL_PARTIAL = 5 * 60 * 1000;
 const MAX_CACHED = 100;
 const cache = new Map();
 
@@ -37,7 +45,7 @@ function withDeadline(task) {
 }
 
 // Источники отвечают независимо: упавший не должен ронять весь поиск.
-// Отказ отмечаем в state: неполную выдачу потом не кладём в кэш.
+// Отказ отмечаем в state: неполную выдачу потом храним в кэше недолго.
 async function gather(tasks, state) {
   const settled = await Promise.allSettled(tasks.map(withDeadline));
   const images = [];
@@ -53,12 +61,18 @@ async function gather(tasks, state) {
   return images;
 }
 
+// Группа поисковика стоит сразу за самой точной ступенью. Название сорта он находит
+// лучше, чем открытые каталоги вид, но фото из каталога с лицензией всё же надёжнее.
+const withWebTier = (tiers, term) =>
+  yandexEnabled() ? [tiers[0], { level: "web", term, cap: WEB_LIMIT }, ...tiers.slice(1)] : tiers;
+
 // ---------- поиск по разобранному названию ----------
 
-async function searchByPlant(plant, state) {
+// name: название, как его набрал человек. По нему ищет Яндекс: русский он понимает лучше латыни.
+async function searchByPlant(plant, name, state) {
   const { genus, species, cultivar, aliases, english } = plant;
   const latin = latinName(plant);
-  const tiers = plantTiers(plant);
+  const tiers = withWebTier(plantTiers(plant), name);
   const judge = plantJudge(plant, tiers);
 
   const tasks = [];
@@ -81,6 +95,8 @@ async function searchByPlant(plant, state) {
     // Когда есть сорт, Google уже спросили про него: дневной лимит там маленький
     if (!cultivar) tasks.push(searchGoogle(latin, { pages: 2 }));
   }
+  // Яндекс идёт последним: если он найдёт файл из открытого каталога, останется запись каталога
+  tasks.push(searchYandex(name));
 
   const images = await gather(tasks, state);
   let groups = rankImages(images, tiers, judge, LIMIT);
@@ -113,7 +129,7 @@ const broaden = (query) => {
 };
 
 async function searchLiteral(query, state) {
-  const tiers = [{ level: "query", term: query }];
+  const tiers = withWebTier([{ level: "query", term: query }], query);
   const judge = literalJudge(tiers);
 
   // found запоминает, каким запросом фото найдено: по нему оно попадёт на свою ступень
@@ -122,7 +138,7 @@ async function searchLiteral(query, state) {
       task => task.then(list => list.map(img => ({ ...img, found })))
     );
 
-  const images = await gather(ask(query, 0, 2), state);
+  const images = await gather([...ask(query, 0, 2), searchYandex(query)], state);
   let groups = rankImages(images, tiers, judge, LIMIT);
 
   for (const term of broaden(query)) {
@@ -149,14 +165,14 @@ export async function searchImages({ model, plantName, typeLabel, query }) {
 
   const key = `${literal ? "query" : "plant"}|${name.toLowerCase()}|${typeLabel || ""}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.result;
+  if (hit && Date.now() < hit.until) return hit.result;
 
   const { plant, outOfMoney } = literal
     ? { plant: null, outOfMoney: false }
     : await resolvePlant(model, name, typeLabel);
 
   const state = { answered: 0, failed: 0 };
-  const groups = plant ? await searchByPlant(plant, state) : await searchLiteral(name, state);
+  const groups = plant ? await searchByPlant(plant, name, state) : await searchLiteral(name, state);
   if (!state.answered) throw new Error("Ни один источник фото не ответил");
 
   const result = {
@@ -166,12 +182,11 @@ export async function searchImages({ model, plantName, typeLabel, query }) {
     outOfMoney,
   };
 
-  // Неполный ответ не запоминаем: источник мог споткнуться на минуту,
-  // а модель, не разобравшая название, в следующий раз может ответить
-  if (!state.failed && (literal || plant)) {
+  // Если модель не разобрала название, ответ не запоминаем: в следующий раз она может ответить
+  if (literal || plant) {
     cache.delete(key);
     if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value);
-    cache.set(key, { at: Date.now(), result });
+    cache.set(key, { until: Date.now() + (state.failed ? CACHE_TTL_PARTIAL : CACHE_TTL), result });
   }
   return result;
 }
