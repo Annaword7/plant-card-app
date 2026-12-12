@@ -7,7 +7,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 // От типа зависят и характеристики для картинки, и промпт описания.
 export function PlantTypePicker({ types, value, onChange, onOpenEditor }) {
   return (
-    <Field>
+    <Field data-tour="type">
       <FieldLabel>Тип растения</FieldLabel>
       {types.length ? (
         <ToggleGroup

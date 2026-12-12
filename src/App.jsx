@@ -21,11 +21,13 @@ import { PhotoDropzone } from "@/components/PhotoDropzone";
 import { PlantTypePicker } from "@/components/PlantTypePicker";
 import { PromptEditor } from "@/components/PromptEditor";
 import { StepCard } from "@/components/StepCard";
+import { Tour } from "@/components/Tour";
 import { useModels } from "@/hooks/use-models";
 import { usePrompts } from "@/hooks/use-prompts";
 import { useTheme } from "@/hooks/use-theme";
 import { apiError, clearOutOfMoney, toastError } from "@/lib/api-errors";
 import { drawCard } from "@/lib/card-canvas";
+import { TOUR_DEMO, tourSteps } from "@/lib/tour";
 
 const EMPTY_DESC = { group: "", breeder: "", experience: "", extra: "" };
 
@@ -76,6 +78,11 @@ export default function App() {
   const descSeq = useRef(0);
   const descAbort = useRef(null);
   const generateRef = useRef(null);
+
+  // Обучение: шаги тура и пример растения, на котором их показываем, пока своего нет
+  const [tour, setTour] = useState(null);
+  const [demo, setDemo] = useState(null);
+  const demoSeq = useRef(0);
 
   const fetchParams = async () => {
     if (!plantName.trim()) return;
@@ -238,6 +245,50 @@ export default function App() {
     setDesc(EMPTY_DESC);
   };
 
+  // Сравнивать есть смысл, когда подключено хотя бы две модели
+  const canCompare = m.models.filter(x => x.available).length > 1;
+
+  // Пока характеристики не подобраны, шагов 2 и 3 на странице нет, и тур идёт по примеру.
+  // Пример только показывается и в состояние не попадает: платных запросов он не вызывает
+  // и не затирает ответ модели, если тот придёт, пока идёт обучение.
+  const startTour = () => {
+    const withDemo = !params;
+    setTour(tourSteps({ demo: withDemo, canCompare }));
+    if (!withDemo) return;
+    const seq = ++demoSeq.current;
+    setDemo(TOUR_DEMO);
+    // Карточку примера рисует тот же код, что и настоящую: с текущим логотипом и цветами.
+    // Не нарисуется — шаг про готовую карточку подсветит весь шаг 2.
+    drawCard({ ...TOUR_DEMO, settings, iconFor: p.iconFor, isStarParam: p.isStarParam })
+      .then(url => seq === demoSeq.current && setDemo(d => d && { ...d, previewUrl: url }))
+      .catch(() => {});
+  };
+
+  const endTour = () => {
+    demoSeq.current++;
+    setTour(null);
+    setDemo(null);
+  };
+
+  // Что на экране: рабочие данные или пример для обучения
+  const v = demo
+    ? {
+        ...demo,
+        typeLabel: p.types.find(t => t.id === demo.typeId)?.label,
+        loading: false,
+        rendering: false,
+        descLoading: false,
+        descStale: false,
+        descFailed: false,
+        sectionsModel: null,
+      }
+    : {
+        plantName, photo, params, selected, previewUrl, desc, sections, sectionsModel,
+        typeId: p.typeId,
+        typeLabel: p.activeType?.label,
+        loading, rendering, descLoading, descStale, descFailed,
+      };
+
   const toggleParam = (i) =>
     setSelected(prev => (prev.includes(i) ? prev.filter(x => x !== i) : [...prev, i]));
 
@@ -252,7 +303,7 @@ export default function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="min-h-screen bg-background pb-16">
-        <AppHeader theme={theme} onToggleTheme={toggle} />
+        <AppHeader theme={theme} onToggleTheme={toggle} onStartTour={startTour} />
 
         <main className="mx-auto max-w-5xl space-y-4 px-4 py-6 md:px-8">
           <CardStyleSettings
@@ -271,17 +322,17 @@ export default function App() {
           >
             <div className="flex flex-wrap gap-6">
               <PhotoDropzone
-                photo={photo}
+                photo={v.photo}
                 onPhoto={setPhoto}
                 onSearch={() => setImageSearchOpen(true)}
-                canSearch={!!plantName.trim()}
+                canSearch={!!v.plantName.trim()}
               />
               <div className="min-w-56 flex-1 space-y-4">
-                <Field>
+                <Field data-tour="name">
                   <FieldLabel htmlFor="plant-name">Полное название</FieldLabel>
                   <Input
                     id="plant-name"
-                    value={plantName}
+                    value={v.plantName}
                     onChange={e => setPlantName(e.target.value)}
                     onKeyDown={e => e.key === "Enter" && fetchParams()}
                     placeholder="Гортензия метельчатая Polar Bear"
@@ -291,7 +342,7 @@ export default function App() {
 
                 <PlantTypePicker
                   types={p.types}
-                  value={p.typeId}
+                  value={v.typeId}
                   onChange={p.setTypeId}
                   onOpenEditor={() => {
                     p.setDraftTypeId(p.typeId);
@@ -299,29 +350,30 @@ export default function App() {
                   }}
                 />
 
-                <Button onClick={fetchParams} disabled={loading || !plantName.trim()}>
-                  {loading ? <Loader2 className="animate-spin" /> : <Search />}
-                  {loading ? "Ищу характеристики..." : "Подобрать характеристики"}
+                <Button onClick={fetchParams} disabled={v.loading || !v.plantName.trim()} data-tour="fetch">
+                  {v.loading ? <Loader2 className="animate-spin" /> : <Search />}
+                  {v.loading ? "Ищу характеристики..." : "Подобрать характеристики"}
                 </Button>
               </div>
             </div>
           </StepCard>
 
-          {params && (
+          {v.params && (
             <StepCard
               step={2}
               title="Карточка для каталога"
               description="Нажмите на параметр, чтобы вывести его на картинку. Карандаш — правка значения."
+              data-tour="card-step"
               action={
-                <Button onClick={buildCard} disabled={rendering || !selected.length}>
-                  {rendering ? <Loader2 className="animate-spin" /> : <ImageIcon />}
+                <Button onClick={buildCard} disabled={v.rendering || !v.selected.length} data-tour="card-build">
+                  {v.rendering ? <Loader2 className="animate-spin" /> : <ImageIcon />}
                   Собрать карточку
                 </Button>
               }
             >
               <ParamPicker
-                params={params}
-                selected={selected}
+                params={v.params}
+                selected={v.selected}
                 settings={settings}
                 iconFor={p.iconFor}
                 isStarParam={p.isStarParam}
@@ -331,27 +383,27 @@ export default function App() {
                 onEditing={setEditing}
               />
 
-              {previewUrl && (
-                <div className="mt-6 flex flex-wrap items-start gap-5 border-t pt-5">
+              {v.previewUrl && (
+                <div data-tour="card-preview" className="mt-6 flex flex-wrap items-start gap-5 border-t pt-5">
                   <img
-                    src={previewUrl}
-                    alt={`Карточка: ${plantName}`}
-                    className={`w-72 max-w-full rounded-xl shadow-lg ring-1 ring-foreground/10 transition-opacity ${rendering ? "opacity-60" : ""}`}
+                    src={v.previewUrl}
+                    alt={`Карточка: ${v.plantName}`}
+                    className={`w-72 max-w-full rounded-xl shadow-lg ring-1 ring-foreground/10 transition-opacity ${v.rendering ? "opacity-60" : ""}`}
                   />
                   <div className="flex flex-col gap-2">
                     {/* Пока карточка перерисовывается, в превью ещё старая картинка: скачать её нельзя */}
-                    {rendering ? (
+                    {v.rendering ? (
                       <Button size="lg" disabled>
                         <Loader2 className="animate-spin" /> Скачать JPG
                       </Button>
                     ) : (
                       <Button asChild size="lg">
-                        <a href={previewUrl} download={`${plantName.replace(/\s+/g, "_") || "card"}.jpg`}>
+                        <a href={v.previewUrl} download={`${v.plantName.replace(/\s+/g, "_") || "card"}.jpg`}>
                           <Download /> Скачать JPG
                         </a>
                       </Button>
                     )}
-                    <Button variant="outline" onClick={buildCard} disabled={rendering}>
+                    <Button variant="outline" onClick={buildCard} disabled={v.rendering}>
                       <RefreshCw /> Перерисовать
                     </Button>
                     <Button variant="ghost" onClick={startOver}>
@@ -363,42 +415,42 @@ export default function App() {
             </StepCard>
           )}
 
-          {params && (
+          {v.params && (
             <StepCard
               step={3}
               title="Описание для сайта"
               description="Текст, таблица характеристик и FAQ — по промпту выбранного типа растения."
+              data-tour="desc-step"
             >
               <DescriptionForm
-                values={desc}
+                values={v.desc}
                 onChange={setDesc}
                 onGenerate={() => generateDescription()}
-                loading={descLoading}
-                typeLabel={p.activeType?.label}
+                loading={v.descLoading}
+                typeLabel={v.typeLabel}
                 modelLabel={m.selectedLabel}
-                // Сравнивать есть смысл, когда подключено хотя бы две модели
-                onCompare={m.models.filter(x => x.available).length > 1 ? () => setCompareOpen(true) : undefined}
+                onCompare={canCompare ? () => setCompareOpen(true) : undefined}
               />
-              {descStale && (
+              {v.descStale && (
                 <DescriptionStatus
-                  state={descFailed ? "failed" : editing ? "waiting" : "updating"}
+                  state={v.descFailed ? "failed" : editing ? "waiting" : "updating"}
                   onRetry={() => generateDescription({ auto: true })}
                 />
               )}
-              {sections && (
+              {v.sections && (
                 // Устаревший текст приглушён, пока не придёт новый
-                <div className={`transition-opacity ${descStale && !descFailed ? "opacity-60" : ""}`}>
+                <div className={`transition-opacity ${v.descStale && !v.descFailed ? "opacity-60" : ""}`}>
                   <DescriptionResult
-                    sections={sections}
+                    sections={v.sections}
                     disclaimer={p.disclaimer}
-                    modelLabel={sectionsModel && m.labelOf(sectionsModel)}
+                    modelLabel={v.sectionsModel && m.labelOf(v.sectionsModel)}
                   />
                 </div>
               )}
             </StepCard>
           )}
 
-          {!params && (
+          {!v.params && (
             <Card size="sm">
               <CardContent className="py-8 text-center text-sm text-muted-foreground">
                 Карточка и описание появятся, когда подберём характеристики растения.
@@ -425,6 +477,7 @@ export default function App() {
         />
 
         <Toaster position="bottom-right" theme={theme} />
+        {tour && <Tour steps={tour} onClose={endTour} />}
       </div>
     </TooltipProvider>
   );

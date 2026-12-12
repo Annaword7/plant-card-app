@@ -137,7 +137,7 @@ export function PromptEditor({ p, open, onOpenChange }) {
   const { draft, draftType } = p;
 
   return (
-    <Card size="sm" className="gap-0 py-0">
+    <Card size="sm" className="gap-0 py-0" data-tour="prompts">
       <Collapsible open={open} onOpenChange={onOpenChange}>
         <CollapsibleTrigger className="group flex w-full items-center gap-2 px-4 py-3 text-left text-sm">
           <Settings2 className="size-4 text-muted-foreground" />

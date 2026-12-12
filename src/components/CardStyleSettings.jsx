@@ -56,7 +56,7 @@ export function CardStyleSettings({ settings, onChange, open, onOpenChange }) {
   const isCustom = !PRESET_LOGOS.some(l => l.id === settings.logoId);
 
   return (
-    <Card size="sm" className="gap-0 py-0">
+    <Card size="sm" className="gap-0 py-0" data-tour="style">
       <Collapsible open={open} onOpenChange={onOpenChange}>
         <CollapsibleTrigger className="group flex w-full items-center gap-2 px-4 py-3 text-left text-sm">
           <Palette className="size-4 text-muted-foreground" />

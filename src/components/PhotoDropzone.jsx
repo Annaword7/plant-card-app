@@ -18,7 +18,7 @@ export function PhotoDropzone({ photo, onPhoto, onSearch, canSearch, className }
   };
 
   return (
-    <div className={cn("w-44 shrink-0 space-y-2", className)}>
+    <div data-tour="photo" className={cn("w-44 shrink-0 space-y-2 self-start", className)}>
       <div className="relative size-44">
         <button
           type="button"

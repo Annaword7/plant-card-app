@@ -85,7 +85,7 @@ export function ParamPicker({ params, selected, settings, iconFor, isStarParam, 
   }, [editing]);
 
   return (
-    <div className="flex flex-wrap items-start gap-2">
+    <div data-tour="params" className="flex flex-wrap items-start gap-2">
       {params.map((prm, i) => (
         <ParamChip
           key={i}
