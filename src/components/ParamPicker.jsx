@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Pencil, Plus } from "lucide-react";
 import { parseStars } from "@/lib/markdown";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,8 @@ function Stars({ count }) {
 }
 
 // «Таблетка» параметра: клик включает её в карточку, карандаш открывает правку.
-function ParamChip({ param, active, settings, icon, stars, onToggle, onPatch }) {
+// Открыто ли окно правки, решает ParamPicker: см. editIndex.
+function ParamChip({ param, active, settings, icon, stars, onToggle, onPatch, editOpen, onEditOpen }) {
   // Звёзды рисуем, только если значение и правда оценка 1–3
   const count = stars ? parseStars(param.value) : null;
 
@@ -39,7 +41,7 @@ function ParamChip({ param, active, settings, icon, stars, onToggle, onPatch }) 
         {count !== null ? <Stars count={count} /> : param.value}
       </button>
 
-      <Popover>
+      <Popover open={editOpen} onOpenChange={onEditOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
@@ -70,7 +72,18 @@ function ParamChip({ param, active, settings, icon, stars, onToggle, onPatch }) 
   );
 }
 
-export function ParamPicker({ params, selected, settings, iconFor, isStarParam, onToggle, onPatch, onAdd }) {
+// onEditing(true | false): окно правки какого-нибудь параметра открыто или нет.
+export function ParamPicker({ params, selected, settings, iconFor, isStarParam, onToggle, onPatch, onAdd, onEditing }) {
+  // Какой чип сейчас правят. Одно значение на все чипы, а не события от каждого:
+  // при клике по соседнему карандашу новое окно открывается раньше, чем закрывается
+  // прежнее, и по порядку событий выходило бы, что правка закончена.
+  const [editIndex, setEditIndex] = useState(null);
+  const editing = editIndex !== null && editIndex < params.length;
+
+  useEffect(() => {
+    onEditing?.(editing);
+  }, [editing]);
+
   return (
     <div className="flex flex-wrap items-start gap-2">
       {params.map((prm, i) => (
@@ -83,6 +96,8 @@ export function ParamPicker({ params, selected, settings, iconFor, isStarParam, 
           stars={isStarParam(prm.label)}
           onToggle={() => onToggle(i)}
           onPatch={patch => onPatch(i, patch)}
+          editOpen={editIndex === i}
+          onEditOpen={open => setEditIndex(prev => (open ? i : prev === i ? null : prev))}
         />
       ))}
       <Button variant="outline" size="sm" onClick={onAdd} className="rounded-full">

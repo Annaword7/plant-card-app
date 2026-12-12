@@ -1,11 +1,12 @@
-import { Loader2, Sparkles } from "lucide-react";
+import { Loader2, Scale, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
 // Что знаем о сорте помимо характеристик: группа, селекционер, наши наблюдения.
-export function DescriptionForm({ values, onChange, onGenerate, loading, typeLabel }) {
+// onCompare: открыть сравнение моделей. Без него кнопки сравнения нет.
+export function DescriptionForm({ values, onChange, onGenerate, loading, typeLabel, modelLabel, onCompare }) {
   const set = (key) => (e) => onChange(v => ({ ...v, [key]: e.target.value }));
 
   return (
@@ -56,10 +57,20 @@ export function DescriptionForm({ values, onChange, onGenerate, loading, typeLab
         />
       </Field>
 
-      <Button onClick={onGenerate} disabled={loading} size="lg">
-        {loading ? <Loader2 className="animate-spin" /> : <Sparkles />}
-        {loading ? "Генерирую описание..." : `Сгенерировать описание · ${typeLabel || "растение"}`}
-      </Button>
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={onGenerate} disabled={loading} size="lg">
+            {loading ? <Loader2 className="animate-spin" /> : <Sparkles />}
+            {loading ? "Генерирую описание..." : `Сгенерировать описание · ${typeLabel || "растение"}`}
+          </Button>
+          {onCompare && (
+            <Button variant="outline" size="lg" onClick={onCompare} disabled={loading}>
+              <Scale /> Сравнить модели
+            </Button>
+          )}
+        </div>
+        {modelLabel && <p className="text-xs text-muted-foreground">Модель: {modelLabel}</p>}
+      </div>
     </div>
   );
 }

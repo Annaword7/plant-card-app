@@ -42,6 +42,9 @@ function resolveDir() {
 const { dir: DATA_DIR, persistent: PERSISTENT } = resolveDir();
 const FILE = DATA_DIR ? join(DATA_DIR, "prompts.json") : null;
 
+// Соседний файл в том же хранилище: там же лежит settings.json с выбранной моделью
+export const dataFile = (name) => (DATA_DIR ? join(DATA_DIR, name) : null);
+
 console.log(
   FILE
     ? `Prompts storage: ${FILE}${PERSISTENT ? "" : " (внимание: не Volume — правки пропадут при деплое)"}`

@@ -1,29 +1,88 @@
 import express from "express";
-import Anthropic from "@anthropic-ai/sdk";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import { getPrompts, savePrompts, resetPrompts, getStorageInfo, findType } from "./prompts-store.js";
 import { buildParamsPrompt, buildDescriptionPrompt, parseDescription } from "./prompt-builder.js";
 import { searchImages, fetchImageAsDataUrl } from "./image-search.js";
-import { isBillingError, OUT_OF_MONEY } from "./billing.js";
+import { isBillingError, outOfMoney } from "./billing.js";
+import {
+  LlmError, costOf, findModel, generate, isAvailable, listModels, listProviders, utilityModelFor,
+} from "./llm.js";
+import { PROVIDERS } from "./models.js";
+import { getSelectedModel, saveSelectedModel } from "./settings-store.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-const MODEL = "claude-sonnet-5";
-
 // Кончившийся баланс отдаём отдельным кодом: иначе человек видит
 // «сервер ответил ошибкой» и не понимает, что делать дальше
-function sendClaudeError(res, e, error) {
+function sendLlmError(res, e) {
   console.error(e);
-  if (isBillingError(e)) return res.status(402).json(OUT_OF_MONEY);
+  const provider = PROVIDERS[e.provider]?.label;
+  if (isBillingError(e)) return res.status(402).json(outOfMoney(provider));
+  // Свои сообщения показываем как есть. Ответ провайдера приходит по-английски,
+  // поэтому человеку пишем, что случилось, а сам ответ кладём в detail.
+  const error = e.friendly ? e.message : PROVIDER_ERRORS[e.status]?.(provider || "Провайдер") || "Модель ответила ошибкой";
   res.status(e.status || 500).json({ error, detail: e.message });
+}
+
+const PROVIDER_ERRORS = {
+  401: (provider) => `${provider} не принял ключ. Проверьте его в переменных сервиса.`,
+  404: (provider) => `${provider} не знает такую модель: её название устарело или у ключа нет к ней доступа.`,
+  429: () => "Слишком много запросов к модели. Попробуйте через минуту.",
+};
+
+// Интерфейс присылает модель, которую человек видит на экране: общую настройку
+// в эту секунду мог поменять кто-то другой. Без модели в запросе берём общую.
+function pickModel(requested) {
+  if (requested == null) return getSelectedModel();
+  if (!findModel(requested)) {
+    throw new LlmError(`Модели ${requested} нет в списке`, { status: 400, friendly: true });
+  }
+  return requested;
+}
+
+// Характеристики приходят JSON-массивом. Модели иногда оборачивают его в ```json
+// или добавляют пару слов до и после, поэтому берём от первой [ до последней ].
+function parseJsonArray(text) {
+  try {
+    const parsed = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
+    if (Array.isArray(parsed)) return parsed;
+  } catch {}
+  throw new LlmError("Модель прислала характеристики в непонятном виде", { status: 502, friendly: true });
 }
 
 // Serve built React app
 app.use(express.static(join(__dirname, "dist")));
+
+// ---------- Модели: список и общий выбор ----------
+
+const modelsPayload = () => ({
+  models: listModels(),
+  providers: listProviders(),
+  selected: getSelectedModel(),
+});
+
+app.get("/api/models", (req, res) => {
+  res.json(modelsPayload());
+});
+
+app.put("/api/models/selected", (req, res) => {
+  const model = findModel(req.body?.model);
+  if (!model) return res.status(400).json({ error: "Такой модели нет в списке" });
+  if (!isAvailable(model.provider)) {
+    const { label, envKeys } = PROVIDERS[model.provider];
+    return res.status(400).json({ error: `${label} не подключён: нет ключа ${envKeys[0]}` });
+  }
+  try {
+    saveSelectedModel(model.id);
+    res.json(modelsPayload());
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Не удалось сохранить выбор", detail: e.message });
+  }
+});
 
 // ---------- Промпты: чтение, правка, сброс ----------
 
@@ -63,19 +122,15 @@ app.post("/api/plant-params", async (req, res) => {
   const type = findType(prompts, typeId);
 
   try {
-    const message = await client.messages.create({
-      model: MODEL,
-      max_tokens: 1000,
-      thinking: { type: "disabled" },
+    const { text } = await generate({
+      model: pickModel(req.body.model),
+      maxTokens: 1500,
       system: buildParamsPrompt(prompts, type),
-      messages: [{ role: "user", content: `Растение: ${plantName}` }],
+      user: `Растение: ${plantName}`,
     });
-
-    const text = message.content?.[0]?.text || "[]";
-    const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
-    res.json(parsed);
+    res.json(parseJsonArray(text));
   } catch (e) {
-    sendClaudeError(res, e, "Failed to fetch plant data");
+    sendLlmError(res, e);
   }
 });
 
@@ -90,16 +145,22 @@ app.post("/api/generate-description", async (req, res) => {
   const prompt = buildDescriptionPrompt(prompts, type, req.body);
 
   try {
-    const message = await client.messages.create({
-      model: MODEL,
-      max_tokens: 4000,
-      thinking: { type: "disabled" },
-      messages: [{ role: "user", content: prompt }],
+    const out = await generate({ model: pickModel(req.body.model), maxTokens: 6000, user: prompt });
+    const sections = parseDescription(out.text);
+    // Модель не разметила разделы: отдаём текст целиком, чтобы он не пропал
+    const unstructured = !Object.keys(sections).length;
+    res.json({
+      sections: unstructured ? { main: out.text.trim() } : sections,
+      disclaimer: prompts.disclaimer,
+      // Ниже то, что нужно сравнению моделей: кто писал, сколько шло и во что обошлось
+      model: out.model,
+      ms: out.ms,
+      cost: costOf(out.model, out),
+      truncated: out.truncated,
+      unstructured,
     });
-    const text = message.content?.[0]?.text || "";
-    res.json({ sections: parseDescription(text), disclaimer: prompts.disclaimer });
   } catch (e) {
-    sendClaudeError(res, e, "Failed to generate description");
+    sendLlmError(res, e);
   }
 });
 
@@ -114,8 +175,8 @@ app.post("/api/image-search", async (req, res) => {
   const type = findType(getPrompts(), typeId);
   try {
     const result = await searchImages({
-      client,
-      model: "claude-haiku-4-5-20251001",
+      // Запросы на латыни строит быстрая модель того же провайдера, что пишет тексты
+      model: utilityModelFor(getSelectedModel()),
       plantName,
       typeLabel: type?.label,
       query,

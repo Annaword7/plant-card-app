@@ -7,6 +7,7 @@
 // Google Images подключается, если заданы GOOGLE_CSE_KEY и GOOGLE_CSE_CX.
 
 import { isBillingError } from "./billing.js";
+import { generate } from "./llm.js";
 
 const UA = "plant-card-app/1.0 (https://rozarugoza.ru)";
 const MIN_SIDE = 800;          // «крупные»: меньшая сторона не меньше этого
@@ -29,16 +30,15 @@ const stripHtml = (s) =>
 
 // ---------- запросы на латинице ----------
 
-export async function buildQueries(client, model, plantName, typeLabel) {
+export async function buildQueries(model, plantName, typeLabel) {
   const key = `${plantName}|${typeLabel}`;
   if (queryCache.has(key)) return { queries: queryCache.get(key) };
 
   const fallback = [plantName];
   try {
-    const message = await client.messages.create({
+    const { text } = await generate({
       model,
-      max_tokens: 200,
-      thinking: { type: "disabled" },
+      maxTokens: 200,
       system: `Ты ботаник. По названию растения верни ТОЛЬКО JSON-массив из 2–3 строк — поисковых запросов на латинице для поиска фотографий.
 
 Правила:
@@ -46,9 +46,8 @@ export async function buildQueries(client, model, plantName, typeLabel) {
 - Второй — без сорта, только род и вид (например: "Hydrangea paniculata").
 - Третий (если уместно) — род и характерная часть растения по-английски (например: "Malus domestica apple fruit").
 - Без кавычек внутри строк, без пояснений, без markdown.`,
-      messages: [{ role: "user", content: `Растение: ${plantName}\nТип: ${typeLabel || "—"}` }],
+      user: `Растение: ${plantName}\nТип: ${typeLabel || "—"}`,
     });
-    const text = message.content?.[0]?.text || "[]";
     const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
     const queries = parsed.filter(q => typeof q === "string" && q.trim()).slice(0, 3);
     const result = queries.length ? queries : fallback;
@@ -194,10 +193,10 @@ const broaden = (query) => {
   return [words.slice(0, 2).join(" "), words[0]].filter(q => q && q !== query);
 };
 
-export async function searchImages({ client, model, plantName, typeLabel, query }) {
+export async function searchImages({ model, plantName, typeLabel, query }) {
   const { queries, outOfMoney = false } = query?.trim()
     ? { queries: [query.trim()] }
-    : await buildQueries(client, model, plantName, typeLabel);
+    : await buildQueries(model, plantName, typeLabel);
 
   for (const broader of broaden(queries[queries.length - 1])) {
     if (!queries.includes(broader)) queries.push(broader);

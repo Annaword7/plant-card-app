@@ -8,7 +8,8 @@ import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
-function Blocks({ text }) {
+// Нужен и сравнению моделей: там тот же текст стоит в колонках
+export function Blocks({ text }) {
   return (
     <div className="space-y-2 text-sm leading-relaxed">
       {toBlocks(text).map((block, bi) =>
@@ -46,7 +47,7 @@ function Blocks({ text }) {
 }
 
 // Готовое описание: вкладка «для сайта» со всем текстом сразу и отдельные разделы.
-export function DescriptionResult({ sections, disclaimer }) {
+export function DescriptionResult({ sections, disclaimer, modelLabel }) {
   const [format, setFormat] = useState("raw");
   const [copied, setCopied] = useState(null);
 
@@ -83,7 +84,10 @@ export function DescriptionResult({ sections, disclaimer }) {
     <Card className="mt-5">
       <CardHeader className="border-b pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <CardTitle>Готовое описание</CardTitle>
+          <div>
+            <CardTitle>Готовое описание</CardTitle>
+            {modelLabel && <p className="mt-1 text-xs text-muted-foreground">Модель: {modelLabel}</p>}
+          </div>
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">Копировать как</span>
             <ToggleGroup

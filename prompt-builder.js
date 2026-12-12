@@ -62,15 +62,27 @@ const sectionKeys = {
   "FAQ": "faq",
 };
 
+// Заголовок раздела. Промпт просит **[FAQ]**, и так пишет Claude. Другие модели
+// иногда оформляют иначе: ## [FAQ] или просто [FAQ] отдельной строкой.
+const SECTION_HEADER =
+  /(?:^[ \t]*#+[ \t]*)?\*\*\[([^\]]+)\]\*\*:?|^[ \t]*(?:#+[ \t]*)?\[([^\]\n]+)\]:?[ \t]*$/gm;
+
 export function parseDescription(text) {
+  const headers = [...text.matchAll(SECTION_HEADER)]
+    .map(m => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      key: sectionKeys[(m[1] ?? m[2]).trim().toUpperCase()],
+      strict: m[1] != null,
+    }))
+    // Строку без звёздочек считаем заголовком, только если название знакомое:
+    // иначе любые слова в квадратных скобках обрезали бы раздел
+    .filter(h => h.strict || h.key);
+
   const sections = {};
-  const matches = [...text.matchAll(/\*\*\[([^\]]+)\]\*\*/g)];
-  for (let i = 0; i < matches.length; i++) {
-    const key = sectionKeys[matches[i][1].trim()];
-    if (!key) continue;
-    const start = matches[i].index + matches[i][0].length;
-    const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
-    sections[key] = text.slice(start, end).trim();
-  }
+  headers.forEach((h, i) => {
+    if (!h.key) return;
+    sections[h.key] = text.slice(h.end, headers[i + 1]?.start ?? text.length).trim();
+  });
   return sections;
 }

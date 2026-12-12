@@ -12,12 +12,16 @@ import { AppHeader } from "@/components/AppHeader";
 import { CardStyleSettings } from "@/components/CardStyleSettings";
 import { DescriptionForm } from "@/components/DescriptionForm";
 import { DescriptionResult } from "@/components/DescriptionResult";
+import { DescriptionStatus } from "@/components/DescriptionStatus";
 import { ParamPicker } from "@/components/ParamPicker";
 import { ImageSearchDialog } from "@/components/ImageSearchDialog";
+import { ModelCompare } from "@/components/ModelCompare";
+import { ModelSettings } from "@/components/ModelSettings";
 import { PhotoDropzone } from "@/components/PhotoDropzone";
 import { PlantTypePicker } from "@/components/PlantTypePicker";
 import { PromptEditor } from "@/components/PromptEditor";
 import { StepCard } from "@/components/StepCard";
+import { useModels } from "@/hooks/use-models";
 import { usePrompts } from "@/hooks/use-prompts";
 import { useTheme } from "@/hooks/use-theme";
 import { apiError, clearOutOfMoney, toastError } from "@/lib/api-errors";
@@ -25,9 +29,14 @@ import { drawCard } from "@/lib/card-canvas";
 
 const EMPTY_DESC = { group: "", breeder: "", experience: "", extra: "" };
 
+// Заготовка «Свой параметр». Пока её не правили, в описание она не идёт
+const NEW_PARAM = { label: "Параметр", value: "Значение" };
+const isBlankParam = (prm) => prm.label === NEW_PARAM.label && prm.value === NEW_PARAM.value;
+
 export default function App() {
   const { theme, toggle } = useTheme();
   const p = usePrompts();
+  const m = useModels();
 
   const [settings, setSettings] = useState({
     logoUrl: PRESET_LOGOS[0].url,
@@ -39,6 +48,8 @@ export default function App() {
   const [styleOpen, setStyleOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [imageSearchOpen, setImageSearchOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const [plantName, setPlantName] = useState("");
   const [photo, setPhoto] = useState(null);
@@ -54,6 +65,17 @@ export default function App() {
   const [desc, setDesc] = useState(EMPTY_DESC);
   const [descLoading, setDescLoading] = useState(false);
   const [sections, setSections] = useState(null);
+  // Какая модель написала текст на экране: после сравнения это не всегда основная
+  const [sectionsModel, setSectionsModel] = useState(null);
+  // По каким параметрам написан текст на экране и по каким ушёл последний запрос.
+  // Расходятся с текущими — описание устарело, см. автообновление ниже
+  const [sectionsKey, setSectionsKey] = useState(null);
+  const [askedKey, setAskedKey] = useState(null);
+  // Открыто окно правки параметра: пока человек печатает, описание не трогаем
+  const [editing, setEditing] = useState(false);
+  const descSeq = useRef(0);
+  const descAbort = useRef(null);
+  const generateRef = useRef(null);
 
   const fetchParams = async () => {
     if (!plantName.trim()) return;
@@ -62,7 +84,7 @@ export default function App() {
       const res = await fetch("/api/plant-params", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plantName, typeId: p.typeId }),
+        body: JSON.stringify({ plantName, typeId: p.typeId, model: m.selected }),
       });
       const parsed = await res.json();
       if (!res.ok) throw apiError(parsed, "Сервер ответил ошибкой");
@@ -75,31 +97,90 @@ export default function App() {
       setParams(parsed);
       setSelected([]);
       resetCard();
-      setSections(null);
+      resetDescription();
     } catch (e) {
       toastError("Не удалось получить характеристики", e);
     }
     setLoading(false);
   };
 
-  const generateDescription = async () => {
+  // Запрос на описание без модели: её добавляет тот, кто отправляет.
+  // Обычная генерация шлёт основную, сравнение шлёт каждую из выбранных.
+  // В описание идут все параметры, кроме нетронутых заготовок «Свой параметр».
+  // descKey — их отпечаток: по нему видно, что текст написан по другим значениям.
+  const descParams = (params || []).filter(prm => !isBlankParam(prm));
+  const descKey = JSON.stringify(descParams.map(prm => [prm.label, prm.value]));
+  const descRequest = { plantName, params: descParams, typeId: p.typeId, ...desc };
+
+  // Текст из сравнения становится обычным результатом шага 3
+  const takeCompared = (data) => {
+    setSections(data.sections);
+    setSectionsModel(data.model);
+    setSectionsKey(descKey);
+    setAskedKey(descKey);
+    setCompareOpen(false);
+    toast.success("Текст перенесён в описание");
+  };
+
+  // auto: обновление после правки параметров. Прежний текст остаётся на экране,
+  // пока не придёт новый, и пишет его та же модель, что написала прежний.
+  const generateDescription = async ({ auto = false } = {}) => {
+    const seq = ++descSeq.current;
+    descAbort.current?.abort();
+    const ctrl = (descAbort.current = new AbortController());
+    const key = descKey;
+    const model = auto && sections ? sectionsModel : m.selected;
+    setAskedKey(key);
     setDescLoading(true);
-    setSections(null);
+    if (!auto) setSections(null);
     try {
       const res = await fetch("/api/generate-description", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plantName, params, typeId: p.typeId, ...desc }),
+        body: JSON.stringify({ ...descRequest, model }),
+        signal: ctrl.signal,
       });
       const data = await res.json();
+      // Пока ждали, ушёл запрос новее или начали другое растение: этот ответ не нужен
+      if (seq !== descSeq.current) return;
       if (!res.ok) throw apiError(data, "Сервер ответил ошибкой");
       clearOutOfMoney();
       setSections(data.sections);
+      setSectionsModel(data.model);
+      setSectionsKey(key);
     } catch (e) {
-      toastError("Описание не сгенерировалось", e);
+      if (seq !== descSeq.current) return;
+      toastError(auto ? "Описание не обновилось" : "Описание не сгенерировалось", e);
     }
     setDescLoading(false);
   };
+  generateRef.current = generateDescription;
+
+  const resetDescription = () => {
+    descSeq.current++;
+    descAbort.current?.abort();
+    setSections(null);
+    setSectionsKey(null);
+    setAskedKey(null);
+    setDescLoading(false);
+    setEditing(false);
+  };
+
+  // Текст на экране написан по другим параметрам
+  const descStale = !!sections && descKey !== sectionsKey;
+  // По нынешним параметрам уже спрашивали, а текст остался прежним: запрос упал
+  const descFailed = descStale && !descLoading && askedKey === descKey;
+
+  // Готовое описание следует за правкой параметров, как и карточка. Запрос к модели
+  // платный, поэтому ждём, пока закроют окно правки, и по одним и тем же параметрам
+  // дважды не спрашиваем: после ошибки повтор только по кнопке.
+  const hasDescription = !!sections || descLoading;
+  useEffect(() => {
+    if (!hasDescription || editing || askedKey === null || descKey === askedKey) return;
+    // Пауза на случай, если следом откроют правку соседнего параметра
+    const timer = setTimeout(() => generateRef.current({ auto: true }), 1500);
+    return () => clearTimeout(timer);
+  }, [hasDescription, editing, descKey, askedKey]);
 
   const renderCard = async () => {
     const seq = ++drawSeq.current;
@@ -153,7 +234,7 @@ export default function App() {
     setParams(null);
     setSelected([]);
     resetCard();
-    setSections(null);
+    resetDescription();
     setDesc(EMPTY_DESC);
   };
 
@@ -164,7 +245,7 @@ export default function App() {
     setParams(list => list.map((item, idx) => (idx === i ? { ...item, ...patch } : item)));
 
   const addParam = () => {
-    setParams(list => [...(list || []), { label: "Параметр", value: "Значение" }]);
+    setParams(list => [...(list || []), { ...NEW_PARAM }]);
     setSelected(prev => [...prev, (params?.length || 0)]);
   };
 
@@ -181,6 +262,7 @@ export default function App() {
             onOpenChange={setStyleOpen}
           />
           <PromptEditor p={p} open={editorOpen} onOpenChange={setEditorOpen} />
+          <ModelSettings m={m} open={modelOpen} onOpenChange={setModelOpen} />
 
           <StepCard
             step={1}
@@ -246,6 +328,7 @@ export default function App() {
                 onToggle={toggleParam}
                 onPatch={patchParam}
                 onAdd={addParam}
+                onEditing={setEditing}
               />
 
               {previewUrl && (
@@ -289,11 +372,29 @@ export default function App() {
               <DescriptionForm
                 values={desc}
                 onChange={setDesc}
-                onGenerate={generateDescription}
+                onGenerate={() => generateDescription()}
                 loading={descLoading}
                 typeLabel={p.activeType?.label}
+                modelLabel={m.selectedLabel}
+                // Сравнивать есть смысл, когда подключено хотя бы две модели
+                onCompare={m.models.filter(x => x.available).length > 1 ? () => setCompareOpen(true) : undefined}
               />
-              {sections && <DescriptionResult sections={sections} disclaimer={p.disclaimer} />}
+              {descStale && (
+                <DescriptionStatus
+                  state={descFailed ? "failed" : editing ? "waiting" : "updating"}
+                  onRetry={() => generateDescription({ auto: true })}
+                />
+              )}
+              {sections && (
+                // Устаревший текст приглушён, пока не придёт новый
+                <div className={`transition-opacity ${descStale && !descFailed ? "opacity-60" : ""}`}>
+                  <DescriptionResult
+                    sections={sections}
+                    disclaimer={p.disclaimer}
+                    modelLabel={sectionsModel && m.labelOf(sectionsModel)}
+                  />
+                </div>
+              )}
             </StepCard>
           )}
 
@@ -305,6 +406,15 @@ export default function App() {
             </Card>
           )}
         </main>
+
+        <ModelCompare
+          open={compareOpen}
+          onOpenChange={setCompareOpen}
+          m={m}
+          request={descRequest}
+          plantName={plantName}
+          onUse={takeCompared}
+        />
 
         <ImageSearchDialog
           open={imageSearchOpen}
