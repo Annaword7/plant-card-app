@@ -21,7 +21,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // Возвращает data-URL готовой картинки. iconFor / isStarParam приходят снаружи:
 // иконки и «звёздные» параметры заданы в спецификации типа растения.
-export async function drawCard({ canvas, photo, params, selected, settings, iconFor, isStarParam }) {
+export async function drawCard({ photo, params, selected, settings, iconFor, isStarParam }) {
   // Inject Google Fonts link if not already present
   if (!document.querySelector("#open-sans-link")) {
     const link = document.createElement("link");
@@ -33,26 +33,39 @@ export async function drawCard({ canvas, photo, params, selected, settings, icon
     await new Promise(r => setTimeout(r, 100));
   }
 
-  // Wait for Open Sans specifically, with a 4s timeout fallback
+  const active = selected
+    .filter(i => params[i])
+    .sort((a, b) => a - b)
+    .map(i => params[i]);
+
+  // Wait for Open Sans specifically, with a 4s timeout fallback.
+  // Шрифт у Google нарезан по алфавитам, и без образца текста грузится только латиница:
+  // на первой карточке кириллица и стрелки рисовались запасным шрифтом с засечками.
+  const sample = active.map(p => `${iconFor(p.label)} ${p.label}: ${p.value}`).join(" ") + " ★";
   try {
     await Promise.race([
       Promise.all([
-        document.fonts.load("700 20px 'Open Sans'"),
-        document.fonts.load("400 20px 'Open Sans'"),
+        document.fonts.load("700 20px 'Open Sans'", sample),
+        document.fonts.load("400 20px 'Open Sans'", sample),
       ]),
       new Promise(r => setTimeout(r, 4000)),
     ]);
   } catch (e) { /* fall back to system font */ }
 
-  if (!canvas) return null;
+  // Холст свой на каждый вызов. Отрисовка ждёт шрифт, фото и логотип, и карточка
+  // перерисовывается после каждой правки: на общем холсте две отрисовки подряд
+  // рисовали бы друг поверх друга.
+  const canvas = document.createElement("canvas");
   canvas.width = SIZE;
   canvas.height = SIZE;
   const ctx = canvas.getContext("2d");
 
   // Draw photo background
   if (photo) {
-    await new Promise((resolve) => {
+    await new Promise((resolve, reject) => {
       const img = new Image();
+      // Без onerror отрисовка зависла бы навсегда вместе с кнопками карточки
+      img.onerror = () => reject(new Error("Не получилось открыть фото. Попробуйте загрузить другое."));
       img.onload = () => {
         const scale = Math.max(SIZE / img.width, SIZE / img.height);
         const w = img.width * scale;
@@ -74,11 +87,6 @@ export async function drawCard({ canvas, photo, params, selected, settings, icon
   grad.addColorStop(1, "rgba(0,0,0,0.6)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, SIZE, SIZE);
-
-  const active = selected
-    .filter(i => params[i])
-    .sort((a, b) => a - b)
-    .map(i => params[i]);
 
   const bgColor = settings.bgColor;
   const textColor = settings.textColor;

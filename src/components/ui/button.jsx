@@ -40,17 +40,21 @@ const buttonVariants = cva(
   }
 )
 
-function Button({
+// forwardRef нужен, пока проект на React 18: там компонент-функция сам ref не получает.
+// Без него Radix не находит кнопку, от которой открыт Popover или Tooltip (asChild),
+// и рисует их за верхним краем экрана. При обновлении через `npx shadcn add` не терять.
+const Button = React.forwardRef(function Button({
   className,
   variant = "default",
   size = "default",
   asChild = false,
   ...props
-}) {
+}, ref) {
   const Comp = asChild ? Slot.Root : "button"
 
   return (
     <Comp
+      ref={ref}
       data-slot="button"
       data-variant={variant}
       data-size={size}
@@ -58,6 +62,6 @@ function Button({
       {...props}
     />
   )
-}
+})
 
 export { Button, buttonVariants }
