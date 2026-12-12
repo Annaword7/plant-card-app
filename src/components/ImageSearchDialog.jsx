@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { notifyOutOfMoney } from "@/lib/api-errors";
 import { cn } from "cn";
 
 function ResultTile({ image, picking, onPick }) {
@@ -87,6 +88,8 @@ export function ImageSearchDialog({ open, onOpenChange, plantName, typeId, onPic
       if (!res.ok) throw new Error(data.error || "Поиск не ответил");
       setImages(data.images);
       setQueries(data.queries);
+      // Без Claude ищем по названию как есть, результаты будут хуже
+      if (data.outOfMoney) notifyOutOfMoney();
       if (!data.images.length) {
         toast.warning("Ничего не нашлось", {
           description: "Попробуйте уточнить запрос — например, латинское название",

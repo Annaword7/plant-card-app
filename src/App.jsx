@@ -20,6 +20,7 @@ import { PromptEditor } from "@/components/PromptEditor";
 import { StepCard } from "@/components/StepCard";
 import { usePrompts } from "@/hooks/use-prompts";
 import { useTheme } from "@/hooks/use-theme";
+import { apiError, clearOutOfMoney, toastError } from "@/lib/api-errors";
 import { drawCard } from "@/lib/card-canvas";
 
 const EMPTY_DESC = { group: "", breeder: "", experience: "", extra: "" };
@@ -62,7 +63,8 @@ export default function App() {
         body: JSON.stringify({ plantName, typeId: p.typeId }),
       });
       const parsed = await res.json();
-      if (!res.ok) throw new Error(parsed.error || "Сервер ответил ошибкой");
+      if (!res.ok) throw apiError(parsed, "Сервер ответил ошибкой");
+      clearOutOfMoney();
       if (!parsed.length) {
         toast.warning("Не нашли такое растение", {
           description: "Проверьте название или добавьте характеристики вручную",
@@ -73,7 +75,7 @@ export default function App() {
       setPreviewUrl(null);
       setSections(null);
     } catch (e) {
-      toast.error("Не удалось получить характеристики", { description: e.message });
+      toastError("Не удалось получить характеристики", e);
     }
     setLoading(false);
   };
@@ -88,10 +90,11 @@ export default function App() {
         body: JSON.stringify({ plantName, params, typeId: p.typeId, ...desc }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Сервер ответил ошибкой");
+      if (!res.ok) throw apiError(data, "Сервер ответил ошибкой");
+      clearOutOfMoney();
       setSections(data.sections);
     } catch (e) {
-      toast.error("Описание не сгенерировалось", { description: e.message });
+      toastError("Описание не сгенерировалось", e);
     }
     setDescLoading(false);
   };

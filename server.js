@@ -5,6 +5,7 @@ import { dirname, join } from "path";
 import { getPrompts, savePrompts, resetPrompts, getStorageInfo, findType } from "./prompts-store.js";
 import { buildParamsPrompt, buildDescriptionPrompt, parseDescription } from "./prompt-builder.js";
 import { searchImages, fetchImageAsDataUrl } from "./image-search.js";
+import { isBillingError, OUT_OF_MONEY } from "./billing.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -12,6 +13,14 @@ app.use(express.json({ limit: "1mb" }));
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const MODEL = "claude-sonnet-5";
+
+// Кончившийся баланс отдаём отдельным кодом: иначе человек видит
+// «сервер ответил ошибкой» и не понимает, что делать дальше
+function sendClaudeError(res, e, error) {
+  console.error(e);
+  if (isBillingError(e)) return res.status(402).json(OUT_OF_MONEY);
+  res.status(e.status || 500).json({ error, detail: e.message });
+}
 
 // Serve built React app
 app.use(express.static(join(__dirname, "dist")));
@@ -66,8 +75,7 @@ app.post("/api/plant-params", async (req, res) => {
     const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
     res.json(parsed);
   } catch (e) {
-    console.error(e);
-    res.status(e.status || 500).json({ error: "Failed to fetch plant data", detail: e.message });
+    sendClaudeError(res, e, "Failed to fetch plant data");
   }
 });
 
@@ -91,8 +99,7 @@ app.post("/api/generate-description", async (req, res) => {
     const text = message.content?.[0]?.text || "";
     res.json({ sections: parseDescription(text), disclaimer: prompts.disclaimer });
   } catch (e) {
-    console.error(e);
-    res.status(e.status || 500).json({ error: "Failed to generate description", detail: e.message });
+    sendClaudeError(res, e, "Failed to generate description");
   }
 });
 

@@ -6,6 +6,8 @@
 // Wikimedia Commons и Openverse работают без ключей и отдают лицензию с автором,
 // Google Images подключается, если заданы GOOGLE_CSE_KEY и GOOGLE_CSE_CX.
 
+import { isBillingError } from "./billing.js";
+
 const UA = "plant-card-app/1.0 (https://rozarugoza.ru)";
 const MIN_SIDE = 800;          // «крупные»: меньшая сторона не меньше этого
 const WANT = 20;               // сколько отдаём в выдачу
@@ -29,7 +31,7 @@ const stripHtml = (s) =>
 
 export async function buildQueries(client, model, plantName, typeLabel) {
   const key = `${plantName}|${typeLabel}`;
-  if (queryCache.has(key)) return queryCache.get(key);
+  if (queryCache.has(key)) return { queries: queryCache.get(key) };
 
   const fallback = [plantName];
   try {
@@ -51,10 +53,11 @@ export async function buildQueries(client, model, plantName, typeLabel) {
     const queries = parsed.filter(q => typeof q === "string" && q.trim()).slice(0, 3);
     const result = queries.length ? queries : fallback;
     queryCache.set(key, result);
-    return result;
+    return { queries: result };
   } catch (e) {
     console.error("Не удалось построить латинские запросы:", e.message);
-    return fallback;
+    // Поиск продолжаем по названию как есть, но о кончившемся балансе сообщаем
+    return { queries: fallback, outOfMoney: isBillingError(e) };
   }
 }
 
@@ -192,8 +195,8 @@ const broaden = (query) => {
 };
 
 export async function searchImages({ client, model, plantName, typeLabel, query }) {
-  const queries = query?.trim()
-    ? [query.trim()]
+  const { queries, outOfMoney = false } = query?.trim()
+    ? { queries: [query.trim()] }
     : await buildQueries(client, model, plantName, typeLabel);
 
   for (const broader of broaden(queries[queries.length - 1])) {
@@ -229,7 +232,7 @@ export async function searchImages({ client, model, plantName, typeLabel, query 
   // Крупные вперёд: на карточку идёт квадрат 800×800
   images.sort((a, b) => Math.min(b.width, b.height) - Math.min(a.width, a.height));
 
-  return { queries, images: images.slice(0, WANT) };
+  return { queries, images: images.slice(0, WANT), outOfMoney };
 }
 
 // ---------- прокси ----------
