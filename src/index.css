@@ -137,3 +137,25 @@
     @apply font-sans;
   }
 }
+
+/* ── Пасхалка в шапке ─────────────────────────────────────────────────────────────
+   Лепестки осыпаются, когда лист в шапке расцветает (components/DailyWish.jsx).
+   Снос и поворот у каждого лепестка свои: приходят через --petal-drift и --petal-spin. */
+@theme {
+  --animate-petal-fall: petal-fall linear both;
+
+  @keyframes petal-fall {
+    0% {
+      transform: translate3d(0, -10vh, 0) rotate(0deg);
+      opacity: 0;
+    }
+    10%,
+    75% {
+      opacity: 1;
+    }
+    100% {
+      transform: translate3d(var(--petal-drift, 0px), 100vh, 0) rotate(var(--petal-spin, 360deg));
+      opacity: 0;
+    }
+  }
+}
